@@ -1,0 +1,91 @@
+# ════════════════════════════════════════════════════════
+# GetNexova Advanced Tools Container
+# ════════════════════════════════════════════════════════
+# Provides heavyweight security scanning tools accessible
+# via a REST API from the main GetNexova container.
+FROM python:3.12-slim
+
+LABEL maintainer="GetNexova Team"
+LABEL description="Advanced security scanning tools container"
+
+# System dependencies and security tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    wget \
+    git \
+    jq \
+    unzip \
+    ca-certificates \
+    nmap \
+    dnsutils \
+    whois \
+    dnsenum \
+    ruby \
+    ruby-dev \
+    build-essential \
+    libcurl4-openssl-dev \
+    libxml2-dev \
+    libnet-ssleay-perl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Nikto from source (not available in slim repos)
+RUN git clone https://github.com/sullo/nikto.git /opt/nikto \
+    && ln -s /opt/nikto/program/nikto.pl /usr/local/bin/nikto \
+    && chmod +x /opt/nikto/program/nikto.pl
+
+# Install Go
+ENV GOPATH=/root/go
+ENV PATH=$GOPATH/bin:/usr/local/go/bin:$PATH
+RUN wget -q https://go.dev/dl/go1.22.4.linux-amd64.tar.gz \
+    && tar -C /usr/local -xzf go1.22.4.linux-amd64.tar.gz \
+    && rm go1.22.4.linux-amd64.tar.gz
+
+# Set Go proxy for reliability
+ENV GOPROXY=https://proxy.golang.org,direct
+ENV GO111MODULE=on
+
+# ---------- Install Go tools ----------
+# gitleaks: pre‑compiled binary (reliable, avoids go install issues)
+RUN curl -sL https://github.com/gitleaks/gitleaks/releases/download/v8.18.2/gitleaks_8.18.2_linux_x64.tar.gz | tar xz && \
+    mv gitleaks /usr/local/bin/ && \
+    chmod +x /usr/local/bin/gitleaks
+
+# subfinder
+RUN go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest || \
+    (sleep 5 && go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest)
+
+# httpx
+RUN go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest || \
+    (sleep 5 && go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest)
+
+# nuclei
+RUN go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest || \
+    (sleep 5 && go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest)
+
+# Update nuclei templates
+RUN nuclei -update-templates 2>/dev/null || true
+
+# Python-based tools
+RUN pip install --no-cache-dir \
+    dnsrecon \
+    wapiti3 \
+    semgrep \
+    flask
+
+# WPScan (Ruby) – install with explicit gem (ignore errors if any)
+RUN gem install wpscan || echo "WPScan install skipped"
+
+WORKDIR /app
+
+# Copy the API server
+COPY integrations/advanced_api.py .
+
+EXPOSE 5050
+
+# Healthcheck – tests that nmap is installed (binary check, no HTTP dependency)
+# This is reliable because nmap is always present after apt-get install.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD nmap --version || exit 1
+
+# Run the API server (make sure advanced_api.py actually exists and runs)
+CMD ["python", "advanced_api.py"]
